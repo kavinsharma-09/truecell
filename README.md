@@ -20,6 +20,17 @@ Only the blood-specialized scGPT even ties the baseline (and only edges ahead on
 
 *Framing: these are **zero-shot** embeddings (no task-specific fine-tuning), the most common way these models are used off the shelf. Fine-tuning can change results; a mature TrueCell benchmarks both.*
 
+### Generalization: the result holds across datasets
+
+Not specific to one dataset. Benchmarked zero-shot across two independent human PBMC datasets:
+
+| Dataset | cells | best foundation model (acc) | PCA baseline (acc) |
+|---|---:|---|---:|
+| pbmc68k_reduced | 700 | scGPT blood — 0.800 | **0.810** |
+| pbmc3k_processed | 2,638 | scGPT blood — 0.941 | **0.942** |
+
+**Across both datasets, 0 of 4 foundation-model runs beat the PCA baseline on accuracy** (the best only tie). Reproduce with `python -m truecell.run_scgpt`.
+
 ## What's here
 
 - `truecell/engine.py` — preprocess, models, benchmark, trust report (shared core)

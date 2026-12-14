@@ -1,41 +1,40 @@
-"""Benchmark the REAL scGPT foundation model on real cells, against the baseline.
+"""Benchmark real scGPT checkpoints across MULTIPLE real datasets, vs baseline.
 
-Run from your Desktop (the folder that contains the `truecell` folder), inside
-the scgpt conda env:
+Tests whether "foundation models don't beat a classical baseline" holds across
+several datasets, not just one. Runs in the scgpt conda env (which can download
+the extra scanpy datasets).
 
     conda activate scgpt
     python -m truecell.run_scgpt
 
-Place this file inside the `truecell` folder (next to tasks.py, engine.py).
-The scGPT model must be at  truecell/models/scGPT_human/  (best_model.pt, args.json, vocab.json).
+Place inside the `truecell` folder. scGPT checkpoints auto-detected in models/.
 """
-import os, warnings
+import os, warnings, traceback
 import numpy as np
 import scanpy as sc
 import anndata as ad
 
-# macOS fix: scGPT calls os.sched_getaffinity (Linux-only) to decide how many
-# background worker processes to use. Returning an empty set makes it use 0
-# workers (single-process), which avoids a Mac multiprocessing/pickling crash.
-os.sched_getaffinity = lambda pid=0: set()
-
-# quiet the noisy (harmless) deprecation spam
 warnings.filterwarnings("ignore")
-try:
-    import torchtext; torchtext.disable_torchtext_deprecation_warning()
-except Exception:
-    pass
+if not hasattr(os, "sched_getaffinity"):
+    os.sched_getaffinity = lambda pid=0: set()
 
 from truecell.tasks import annotation_task
-from truecell.engine import PCABaseline, RawGenes
+from truecell.engine import PCABaseline, RawGenes, preprocess
 from scgpt.tasks import embed_data
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODELS_ROOT = os.path.join(HERE, "models")
 
+# (display name, loader, label column in .obs)
+# Human datasets only — scGPT's vocabulary is human gene symbols. (paul15 is
+# MOUSE data, so only ~10/3451 genes match; it's the wrong tool for it.)
+DATASETS = [
+    ("pbmc68k_reduced", sc.datasets.pbmc68k_reduced, "bulk_labels"),
+    ("pbmc3k_processed", sc.datasets.pbmc3k_processed, "louvain"),
+]
+
 
 def find_models():
-    """Every subfolder of models/ that holds a scGPT checkpoint gets benchmarked."""
     found = []
     if os.path.isdir(MODELS_ROOT):
         for name in sorted(os.listdir(MODELS_ROOT)):
@@ -46,70 +45,82 @@ def find_models():
     return found
 
 
-def scgpt_embedding(sc_adata, model_dir):
-    embedded = embed_data(
-        sc_adata, model_dir, gene_col="gene_name", device="cpu",
-        use_fast_transformer=False, return_new_adata=True, batch_size=32,
-    )
-    if "X_scGPT" in getattr(embedded, "obsm", {}):
-        return np.asarray(embedded.obsm["X_scGPT"])
-    return np.asarray(embedded.X)
+def counts_and_genes(adata):
+    """Return approx counts (non-negative) + a var frame with gene names."""
+    if adata.raw is not None:
+        raw = adata.raw.to_adata()
+        X = raw.X.toarray() if hasattr(raw.X, "toarray") else np.asarray(raw.X)
+        X = np.expm1(X)                       # undo log1p on the lognorm raw layer
+        var = raw.var.copy()
+    else:
+        X = adata.X.toarray() if hasattr(adata.X, "toarray") else np.asarray(adata.X)
+        var = adata.var.copy()                # paul15: already raw counts
+    X = np.clip(np.nan_to_num(X), 0, None).astype(np.float32)
+    return X, var
 
 
-def rmse_free_report(results, baseline="PCA baseline (classical)"):
-    base = results[baseline]["accuracy"]
-    print("\n" + "=" * 60)
-    print("TRUECELL TRUST REPORT  —  real scGPT vs baseline")
-    print("=" * 60)
-    print(f"{'Model':<28}{'acc':>7}{'F1':>7}  verdict")
-    for name, m in sorted(results.items(), key=lambda kv: -kv[1]["accuracy"]):
+def scgpt_embedding(counts, var, model_dir, obs):
+    sc_adata = ad.AnnData(X=counts.copy(), obs=obs.copy(), var=var.copy())
+    sc_adata.var["gene_name"] = sc_adata.var.index.astype(str)
+    out = embed_data(sc_adata, model_dir, gene_col="gene_name", device="cpu",
+                     use_fast_transformer=False, return_new_adata=True, batch_size=32)
+    return np.asarray(out.obsm["X_scGPT"]) if "X_scGPT" in getattr(out, "obsm", {}) else np.asarray(out.X)
+
+
+def report(name, results):
+    base = results["PCA baseline"]["accuracy"]
+    print(f"\n{'='*60}\n{name}\n{'='*60}")
+    print(f"{'Model':<26}{'acc':>7}{'F1':>7}  verdict")
+    for n, m in sorted(results.items(), key=lambda kv: -kv[1]["accuracy"]):
         d = m["accuracy"] - base
-        if name == baseline:
-            v = "BASELINE"
-        elif d > 0.01:
-            v = f"TRUST  (+{d*100:.1f} pts)"
-        elif d < -0.01:
-            v = f"DO NOT TRUST  ({d*100:.1f} pts)"
-        else:
-            v = "NO ADVANTAGE"
-        print(f"{name:<28}{m['accuracy']:>7.3f}{m['macro_f1']:>7.3f}  {v}")
-    print("=" * 60)
+        v = ("BASELINE" if n == "PCA baseline"
+             else f"TRUST (+{d*100:.1f})" if d > 0.01
+             else f"DO NOT TRUST ({d*100:.1f})" if d < -0.01 else "NO ADVANTAGE")
+        print(f"{n:<26}{m['accuracy']:>7.3f}{m['macro_f1']:>7.3f}  {v}")
+    return base
 
 
 def main():
-    print("Loading real cells (pbmc68k_reduced)...")
-    adata = sc.datasets.pbmc68k_reduced()
-    labels = adata.obs["bulk_labels"].astype(str).values
-    classes = sorted(set(labels))
-    y = np.array([classes.index(l) for l in labels])
-    print(f"  {adata.n_obs} cells x {adata.n_vars} genes, {len(classes)} cell types")
-
-    results = {}
-
-    # --- baselines on the processed matrix (same as before) ---
-    Xp = np.asarray(adata.X.todense() if hasattr(adata.X, "todense") else adata.X,
-                    dtype=np.float32)
-    results["PCA baseline (classical)"] = annotation_task(PCABaseline().embed(Xp), y)
-    results["Raw genes (no model)"] = annotation_task(RawGenes().embed(Xp), y)
-
-    # --- every scGPT model found in models/ ---
-    # scGPT wants count-like input; reconstruct it from the lognorm 'raw' layer.
-    raw = adata.raw.to_adata() if adata.raw is not None else adata.copy()
-    rawX = raw.X.toarray() if hasattr(raw.X, "toarray") else np.asarray(raw.X)
-    counts = np.expm1(rawX).astype(np.float32)          # approx normalized counts
-
     models = find_models()
-    if not models:
-        print("\nNo scGPT models found in models/. Add a checkpoint folder.")
-    for label, model_dir in models:
-        print(f"\nRunning {label} (CPU, be patient)...")
-        sc_adata = ad.AnnData(X=counts.copy(), obs=adata.obs.copy(), var=raw.var.copy())
-        sc_adata.var["gene_name"] = sc_adata.var.index.astype(str)
-        X_scgpt = scgpt_embedding(sc_adata, model_dir)
-        print(f"  {label} embedding shape: {X_scgpt.shape}")
-        results[label] = annotation_task(X_scgpt, y)
+    print(f"scGPT checkpoints found: {[m[0] for m in models] or 'NONE'}")
+    summary = []
+    for name, loader, label_col in DATASETS:
+        try:
+            print(f"\nLoading {name} ...")
+            adata = loader()
+            if label_col not in adata.obs:
+                print(f"  skip: no '{label_col}' labels"); continue
+            labels = adata.obs[label_col].astype(str).values
+            classes = sorted(set(labels))
+            y = np.array([classes.index(l) for l in labels])
+            print(f"  {adata.n_obs} cells x {adata.n_vars} genes, {len(classes)} types")
 
-    rmse_free_report(results)
+            Xmain = np.asarray(adata.X.todense() if hasattr(adata.X, "todense") else adata.X,
+                               dtype=np.float32)
+            Xmain = preprocess(Xmain)
+            results = {"PCA baseline": annotation_task(PCABaseline().embed(Xmain), y),
+                       "Raw genes": annotation_task(RawGenes().embed(Xmain), y)}
+
+            counts, var = counts_and_genes(adata)
+            for mlabel, mdir in models:
+                print(f"  embedding with {mlabel} (CPU)...")
+                X = scgpt_embedding(counts, var, mdir, adata.obs)
+                results[mlabel] = annotation_task(X, y)
+
+            base = report(name, results)
+            for n, m in results.items():
+                if n not in ("PCA baseline", "Raw genes"):
+                    summary.append((name, n, round(m["accuracy"] - base, 3)))
+        except Exception as e:
+            print(f"  FAILED on {name}: {e}")
+            traceback.print_exc()
+
+    print(f"\n{'='*60}\nSUMMARY: foundation model vs PCA baseline (accuracy delta)\n{'='*60}")
+    for ds, model, d in summary:
+        tag = "beats" if d > 0.01 else ("ties" if d >= -0.01 else "loses to")
+        print(f"  {model:<22} {tag:>9} baseline on {ds}  ({d:+.3f})")
+    wins = sum(1 for _, _, d in summary if d > 0.01)
+    print(f"\n  foundation-model runs that beat the baseline: {wins}/{len(summary)}")
 
 
 if __name__ == "__main__":
