@@ -12,21 +12,21 @@ Across **7 human tissues** and **two foundation-model families from two differen
 
 ![Crossover: foundation-model advantage vs training size](crossover.png)
 
-Mean accuracy advantage over the PCA baseline, averaged across 7 human tissues (pbmc68k, pbmc3k, pancreas, heart, liver, kidney, lung):
+Mean accuracy advantage over the PCA baseline (mean ± std over **3 seeds × 7 human tissues**: pbmc68k, pbmc3k, pancreas, heart, liver, kidney, lung):
 
 | training cells | scGPT (human) | scGPT (blood) | Geneformer |
 |---:|---:|---:|---:|
-| 150 | **+0.187** | +0.149 | +0.072 |
-| 300 | +0.107 | +0.053 | +0.008 |
-| 600 | +0.063 | +0.010 | −0.051 |
-| 1200 | +0.030 | −0.016 | −0.042 |
-| ~2500 (full) | +0.014 | −0.032 | −0.042 |
+| 150 | **+0.183 ± 0.079** | +0.166 ± 0.092 | +0.104 ± 0.116 |
+| 300 | +0.107 ± 0.083 | +0.067 ± 0.111 | −0.012 ± 0.101 |
+| 600 | +0.052 ± 0.052 | −0.003 ± 0.082 | −0.035 ± 0.064 |
+| 1200 | +0.021 ± 0.030 | −0.029 ± 0.065 | −0.033 ± 0.048 |
+| ~2500 (full) | +0.012 ± 0.020 | −0.034 ± 0.054 | −0.033 ± 0.048 |
 
-Every curve tells the same story: a real, large advantage when labeled cells are scarce, fading to zero or negative as data grows. A tissue-mismatched model (scGPT trained on blood, tested mostly off-tissue) crosses into *actively harmful* fastest. This is consistent with, and sharpens, findings reported in the peer-reviewed literature.
+Every curve shows the same direction: a real advantage when labeled cells are scarce, decaying monotonically and reaching zero or negative as data grows. The advantage is **largest and statistically clearest for scGPT (human) at ≤300 cells** (mean well above the spread); for the blood-specialized and Geneformer models the low-data advantage is real on average but higher-variance, and both cross into slightly negative at scale. A tissue-mismatched model (scGPT trained on blood, tested mostly off-tissue) crosses fastest. This is consistent with, and sharpens, findings in the peer-reviewed literature.
 
-**Takeaway for practitioners:** if you have a few hundred labeled cells, a foundation model is worth trying. If you have thousands, a 2008-era PCA baseline matches or beats it, at a tiny fraction of the cost.
+**Takeaway for practitioners:** with a few hundred labeled cells, a foundation model (scGPT especially) is worth trying. By ~1,000+ cells, a 2008-era PCA baseline reliably matches or beats every model tested, at a tiny fraction of the cost.
 
-*Framing: these are **zero-shot** embeddings (no task-specific fine-tuning), the most common off-the-shelf use. Results are single-seed; multi-seed error bars are future work.*
+*Framing: **zero-shot** embeddings (no fine-tuning), the common off-the-shelf use. Three eval seeds; the low-data variance is inherent (few cells per type) and would tighten with more tissues.*
 
 ## How it works
 
@@ -71,7 +71,7 @@ Foundation-model environments are version-sensitive; the exact pins that work on
 
 ## Honest limitations
 
-Single-seed; zero-shot only (no fine-tuning); cell-type annotation only (one task); 7 datasets; CELLxGENE's coarsened major cell types. Each of these is a clear next step, not a hidden caveat.
+Zero-shot only (no fine-tuning); cell-type annotation only (one task); 7 datasets; 3 eval seeds; CELLxGENE's coarsened major cell types; the low-data advantage is high-variance (few cells per type). Each is a clear next step, not a hidden caveat.
 
 ## License
 

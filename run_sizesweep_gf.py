@@ -49,6 +49,7 @@ NAME_ID_PKL = os.path.join(GF_REPO, "geneformer", "gene_name_id_dict_gc104M.pkl"
 CAP = 2500
 SIZES = [150, 300, 600, 1200, None]
 SEED = 0
+SEEDS = [0, 1, 2]                    # eval seeds for error bars
 MODEL_NAME = "Geneformer (V2-104M)"
 
 with open(NAME_ID_PKL, "rb") as f:
@@ -146,31 +147,34 @@ def main():
             classes = sorted(set(labels)); y = np.array([classes.index(l) for l in labels])
 
             for size in SIZES:
-                idx = strat_idx(labels, size, SEED)
-                ys = y[idx]; nshow = len(idx)
                 tgt = "full" if size is None else str(size)
-                base = annotation_task(PCABaseline().embed(Xmain[idx]), ys)["accuracy"]
-                gfa = annotation_task(Xg[idx], ys)["accuracy"]
-                rows.append([name, tgt, nshow, "PCA baseline", round(base, 4), 0.0])
-                rows.append([name, tgt, nshow, MODEL_NAME, round(gfa, 4), round(gfa - base, 4)])
-                print(f"  target={tgt:>4} (n={nshow})  baseline={base:.3f}  geneformer={gfa:.3f} ({gfa-base:+.3f})")
+                ds = []
+                for seed in SEEDS:
+                    idx = strat_idx(labels, size, seed)
+                    ys = y[idx]; nshow = len(idx)
+                    base = annotation_task(PCABaseline().embed(Xmain[idx]), ys, seed=seed)["accuracy"]
+                    gfa = annotation_task(Xg[idx], ys, seed=seed)["accuracy"]
+                    rows.append([name, tgt, nshow, seed, "PCA baseline", round(base, 4), 0.0])
+                    rows.append([name, tgt, nshow, seed, MODEL_NAME, round(gfa, 4), round(gfa - base, 4)])
+                    ds.append(gfa - base)
+                a = np.array(ds)
+                print(f"  target={tgt:>4}  geneformer Δ={a.mean():+.3f}±{a.std():.3f}")
         except Exception as e:
             print(f"  FAILED on {name}: {type(e).__name__}: {e}")
             traceback.print_exc()
 
     with open(os.path.join(HERE, "sizesweep_geneformer.csv"), "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["dataset", "size_target", "n_cells", "model", "accuracy", "delta_vs_baseline"])
+        w.writerow(["dataset", "size_target", "n_cells", "seed", "model", "accuracy", "delta_vs_baseline"])
         w.writerows(rows)
 
-    df = pd.DataFrame(rows, columns=["dataset", "size_target", "n", "model", "acc", "delta"])
+    df = pd.DataFrame(rows, columns=["dataset", "size_target", "n", "seed", "model", "acc", "delta"])
     fm = df[df["model"] == MODEL_NAME]
     order = [s for s in (["150", "300", "600", "1200", "full"]) if s in set(fm["size_target"])]
-    print("\n" + "=" * 60 + f"\nCROSSOVER: mean {MODEL_NAME} delta vs baseline\n" + "=" * 60)
+    print("\n" + "=" * 66 + f"\nCROSSOVER: {MODEL_NAME} delta vs baseline (mean ± std over {len(SEEDS)} seeds x datasets)\n" + "=" * 66)
     for tgt in order:
-        s = fm[fm["size_target"] == tgt]
-        print(f"  target {tgt:>4} cells:  mean delta {s['delta'].mean():+.3f}   "
-              f"beats baseline on {int((s['delta']>0.01).sum())}/{len(s)} datasets")
+        s = fm[fm["size_target"] == tgt]["delta"]
+        print(f"  target {tgt:>4} cells:  mean delta {s.mean():+.3f} ± {s.std():.3f}")
     print("\nSaved sizesweep_geneformer.csv")
 
 

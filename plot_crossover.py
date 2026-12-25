@@ -35,9 +35,12 @@ for model, st in styles.items():
     g = df[df["model"] == model]
     if len(g) == 0:
         continue
-    m = g.groupby("x")["delta_vs_baseline"].mean().sort_index()
-    plt.plot(m.index, m.values, linewidth=2, color=st["color"], ls=st["ls"],
-             marker=st["marker"], label=st["label"])
+    grp = g.groupby("x")["delta_vs_baseline"]
+    m = grp.mean().sort_index()
+    sd = grp.std().reindex(m.index).fillna(0.0)
+    plt.errorbar(m.index, m.values, yerr=sd.values, linewidth=2, color=st["color"],
+                 ls=st["ls"], marker=st["marker"], label=st["label"],
+                 capsize=3, elinewidth=1)
 
 plt.axhline(0, color="#888", lw=1.5, ls=":", label="no advantage (baseline)")
 plt.xscale("log")

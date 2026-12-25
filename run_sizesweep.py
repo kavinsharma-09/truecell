@@ -33,7 +33,8 @@ DATA_DIR = os.path.join(HERE, "data")
 
 CAP = 2500                           # cells embedded per dataset (overnight run)
 SIZES = [150, 300, 600, 1200, None]  # training sizes; None = all CAP cells
-SEED = 0
+SEED = 0                             # seed for which cells get embedded
+SEEDS = [0, 1, 2]                    # eval seeds (subsample + split) for error bars
 
 
 def find_models():
@@ -119,19 +120,23 @@ def main():
                 embs[mlabel] = scgpt_embedding(counts, var, mdir, adata.obs)
 
             for size in SIZES:
-                idx = strat_idx(labels, size, SEED)
-                ys = y[idx]
-                nshow = len(idx)
-                tgt = "full" if size is None else str(size)        # clean bucket label
-                base = annotation_task(PCABaseline().embed(Xmain[idx]), ys)["accuracy"]
-                rows.append([name, tgt, nshow, "PCA baseline", round(base, 4), 0.0])
-                rawm = annotation_task(RawGenes().embed(Xmain[idx]), ys)["accuracy"]
-                rows.append([name, tgt, nshow, "Raw genes", round(rawm, 4), round(rawm - base, 4)])
-                line = f"  target={tgt:>4} (n={nshow})  baseline={base:.3f}"
+                tgt = "full" if size is None else str(size)
+                deltas = {m: [] for m in embs}
+                for seed in SEEDS:
+                    idx = strat_idx(labels, size, seed)
+                    ys = y[idx]; nshow = len(idx)
+                    base = annotation_task(PCABaseline().embed(Xmain[idx]), ys, seed=seed)["accuracy"]
+                    rows.append([name, tgt, nshow, seed, "PCA baseline", round(base, 4), 0.0])
+                    rawm = annotation_task(RawGenes().embed(Xmain[idx]), ys, seed=seed)["accuracy"]
+                    rows.append([name, tgt, nshow, seed, "Raw genes", round(rawm, 4), round(rawm - base, 4)])
+                    for mlabel in embs:
+                        acc = annotation_task(embs[mlabel][idx], ys, seed=seed)["accuracy"]
+                        rows.append([name, tgt, nshow, seed, mlabel, round(acc, 4), round(acc - base, 4)])
+                        deltas[mlabel].append(acc - base)
+                line = f"  target={tgt:>4}"
                 for mlabel in embs:
-                    acc = annotation_task(embs[mlabel][idx], ys)["accuracy"]
-                    rows.append([name, tgt, nshow, mlabel, round(acc, 4), round(acc - base, 4)])
-                    line += f"  {mlabel}={acc:.3f}({acc-base:+.3f})"
+                    arr = np.array(deltas[mlabel])
+                    line += f"  {mlabel} Δ={arr.mean():+.3f}±{arr.std():.3f}"
                 print(line)
         except Exception as e:
             print(f"  FAILED on {name}: {type(e).__name__}: {e}")
@@ -140,26 +145,24 @@ def main():
     # save + crossover summary
     with open(os.path.join(HERE, "sizesweep_results.csv"), "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["dataset", "size_target", "n_cells", "model", "accuracy", "delta_vs_baseline"])
+        w.writerow(["dataset", "size_target", "n_cells", "seed", "model", "accuracy", "delta_vs_baseline"])
         w.writerows(rows)
 
-    df = pd.DataFrame(rows, columns=["dataset", "size_target", "n", "model", "acc", "delta"])
+    df = pd.DataFrame(rows, columns=["dataset", "size_target", "n", "seed", "model", "acc", "delta"])
     fm = df[df["model"].str.startswith("scGPT")]
     order = [s for s in ([str(x) for x in SIZES if x is not None] + ["full"])
              if s in set(fm["size_target"])]
-    print("\n" + "=" * 64)
-    print("CROSSOVER: mean scGPT delta vs baseline, by training size")
-    print("=" * 64)
+    print("\n" + "=" * 70)
+    print(f"CROSSOVER: scGPT delta vs baseline (mean ± std over {len(SEEDS)} seeds x datasets)")
+    print("=" * 70)
     for model in sorted(fm["model"].unique()):
         sub = fm[fm["model"] == model]
         print(f"\n{model}:")
         for tgt in order:
-            s = sub[sub["size_target"] == tgt]
+            s = sub[sub["size_target"] == tgt]["delta"]
             if len(s) == 0:
                 continue
-            mean_d = s["delta"].mean(); wins = int((s["delta"] > 0.01).sum())
-            print(f"  target {tgt:>4} cells:  mean delta {mean_d:+.3f}   "
-                  f"beats baseline on {wins}/{len(s)} datasets")
+            print(f"  target {tgt:>4} cells:  mean delta {s.mean():+.3f} ± {s.std():.3f}")
     print("\nSaved sizesweep_results.csv")
 
 
